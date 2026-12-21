@@ -1,0 +1,578 @@
+import groovy.xml.XmlParser
+import groovy.xml.XmlUtil
+
+def upstream = rootProject.file('upstream/NestSpace')
+def source = new File(upstream, 'app/src/main')
+def prefix = 'com/coke/nestspace'
+def output = layout.buildDirectory.dir('generated/nestspace')
+def runtimeManifest = output.map { it.file('AndroidManifest.xml') }
+
+def prepare = tasks.register('prepareNestSpace', Sync) {
+    into output
+    filteringCharset = 'UTF-8'
+    from(new File(source, 'java')) {
+        into 'java'
+        include prefix + '/container/**', prefix + '/core/files/**', prefix + '/core/reflection/**', prefix + '/data/Models.kt'
+        include 'android/content/IContentProvider.java'
+        exclude '**/ContainerSelfCheck.kt', '**/LaunchLoadingView.kt', '**/container/location/**'
+        exclude '**/container/ContainerContextStorage.kt', '**/container/ContainerLaunchProxyActivity.kt'
+        filter { String line ->
+            if (line.startsWith('import androidx.compose.ui.graphics.')) return null
+            line.replace('.asImageBitmap()', '')
+                .replaceAll('(?<![A-Za-z])ImageBitmap(?![A-Za-z])', 'android.graphics.Bitmap')
+                .replace('com.coke.nestspace.features.browser.webUrlFromViewIntent', 'com.coke.nestspace.container.api.webUrlFromViewIntent')
+                .replace('private const val HOST_BRIDGE_PERMISSION =', 'private val HOST_BRIDGE_PERMISSION get() =')
+                .replace('com.coke.nestspace.permission.CONTAINER_BROADCAST', '${com.coke.nestspace.container.api.RuntimeHostIdentity.packageName}.permission.CONTAINER_BROADCAST')
+        }
+    }
+    from(new File(upstream, 'plugin-api/src/main/java')) {
+        into 'java'
+        include '**/Runtime*.java', '**/PluginCapability.java', '**/PluginMetadata*.java', '**/PluginDescriptor.java'
+    }
+    from(new File(upstream, 'LICENSE')) {
+        into 'assets/licenses'
+        rename 'LICENSE', 'NestSpace-LICENSE.txt'
+    }
+    from(new File(source, 'cpp/core/native_environment.cpp')) {
+        into 'cpp'
+    }
+    inputs.file new File(source, 'AndroidManifest.xml')
+    inputs.file file('src/main/AndroidManifest.xml')
+    inputs.file new File(upstream, 'LICENSE')
+    inputs.file file('nestspace.gradle')
+    doFirst {
+        if (!new File(source, 'java/' + prefix + '/container/engine/MiniContainerEngine.kt').isFile()) {
+            throw new GradleException('Missing upstream/NestSpace v1.0.8')
+        }
+    }
+    doLast {
+        def javaRoot = new File(destinationDir, 'java/' + prefix)
+        def replaceSource = { String path, String before, String after ->
+            def unit = new File(javaRoot, 'container/' + path)
+            def original = unit.getText('UTF-8').replace('\r\n', '\n')
+            if (original.count(before) != 1) throw new GradleException('Unexpected upstream source in ' + path + ': ' + before)
+            unit.setText(original.replace(before, after), 'UTF-8')
+        }
+        def trimSource = { String path, String start, String end, String replacement = '' ->
+            def unit = path.endsWith('.cpp') ? new File(destinationDir, 'cpp/' + path) : new File(javaRoot, path)
+            def original = unit.getText('UTF-8').replace('\r\n', '\n')
+            def first = original.indexOf(start)
+            def last = end == null ? original.size() : original.indexOf(end, first)
+            if (first < 0 || last <= first) throw new GradleException('Unexpected upstream source in ' + path)
+            unit.setText(original.substring(0, first) + replacement + original.substring(last), 'UTF-8')
+        }
+        def nativeUnit = 'native_environment.cpp'
+        trimSource(nativeUnit, 'thread_local jint g_deferred_binder_calling_pid', 'std::string to_string(')
+        trimSource(nativeUnit, 'jint virtual_binder_calling_uid(', 'void virtualize_environment_path(')
+        trimSource(nativeUnit, 'using StackTraceFunction =', '}  // namespace')
+        trimSource(nativeUnit, 'extern "C" JNIEXPORT jint JNICALL', 'extern "C" JNIEXPORT jboolean JNICALL')
+        trimSource(nativeUnit, '    char disable_binder_identity[', '    nestspace::refresh_hooks(false);')
+        trimSource('container/runtime/NativeEnvironmentBridge.kt', '    fun <T> withBinderCallingPid(', '    fun clear()')
+        trimSource('container/runtime/NativeEnvironmentBridge.kt', '    private external fun nativeSetBinderCallingPid(', '    private external fun nativeClear()')
+        trimSource('container/remote/ContainerRemoteServices.kt', '            val effectiveCallerPid =', '        override fun openTargetProviderFile(',
+            '            return target.callProviderDirect(callAuthority, callMethod, arg, extras)\n        }\n\n')
+        def projector = 'engine/InstalledAppProjector.kt'
+        replaceSource(projector, 'import androidx.core.graphics.drawable.toBitmap', '')
+        replaceSource(projector, 'import android.content.Context', '')
+        replaceSource(projector, '    private val context: Context,', '')
+        replaceSource(projector, 'icon = loadIcon(app)', 'icon = null')
+        trimSource('container/' + projector, '    private val iconCache', '    fun publicApps(')
+        trimSource('container/' + projector, '    private fun loadIcon(', '    private fun dataDirFor(')
+        def engine = 'engine/MiniContainerEngine.kt'
+        replaceSource(engine, 'InstalledAppProjector(context, dataRootDir)', 'InstalledAppProjector(dataRootDir)')
+        trimSource('data/Models.kt', 'data class AgentMessage', null)
+        def store = 'engine/SpaceStore.kt'
+        replaceSource(store, '    val lastProbeResult: String? = null,', '''    val lastProbeResult: String? = null,
+    val nickname: String = "",
+    val pinnedAt: Long = 0L,''')
+        replaceSource(store, '.put("created_at", instance.createdAt)', '''.put("created_at", instance.createdAt)
+                            .put("nickname", instance.nickname)
+                            .put("pinned_at", instance.pinnedAt)''')
+        replaceSource(store, 'createdAt = item.optLong("created_at"),', '''createdAt = item.optLong("created_at"),
+                            nickname = item.optString("nickname", ""),
+                            pinnedAt = item.optLong("pinned_at"),''')
+        replaceSource('../data/Models.kt', '    val lastProbeResult: String? = null', '''    val lastProbeResult: String? = null,
+    val nickname: String = "",
+    val pinnedAt: Long = 0L''')
+        replaceSource(projector, 'lastProbeResult = it.lastProbeResult', '''lastProbeResult = it.lastProbeResult,
+                nickname = it.nickname,
+                pinnedAt = it.pinnedAt''')
+        replaceSource('ContainerLaunchRegistry.kt', 'val packageGids: List<Int> = emptyList()', '''val packageGids: List<Int> = emptyList(),
+    val instanceNickname: String = ""''')
+        replaceSource('ContainerSpecFactory.kt', '            label = app.label,', '''            label = app.label,
+            instanceNickname = instance.nickname,''')
+        replaceSource(engine, '    private fun installLocked(spaceId: String, apkUris: List<String>): EngineResult<VirtualApp> {', '''    internal suspend fun <T> withLibrary(action: (Collection<StoredApp>) -> T): T =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                ensureLoadedLocked()
+                action(apps.values)
+            }
+        }
+
+    internal fun saveInstanceLocked(record: StoredApp) {
+        store.commitApp(apps, key(record), record)
+        publish()
+    }
+
+    internal suspend fun commitImport(review: ImportReview): EngineResult<VirtualApp> =
+        withLibrary { installLocked(review.spaceId, emptyList(), review) }
+
+    private fun installLocked(
+        spaceId: String, apkUris: List<String>, review: ImportReview? = null
+    ): EngineResult<VirtualApp> {''')
+        replaceSource(engine, '        if (apkUris.isEmpty()) {\n            return EngineResult.Error(',
+            '        if (review == null && apkUris.isEmpty()) {\n            return EngineResult.Error(')
+        replaceSource(engine, 'val workDir = File(tempDir, UUID.randomUUID()', 'val workDir = review?.directory ?: File(tempDir, UUID.randomUUID()')
+        replaceSource(engine, 'val staged = apkInputStager.stage(workDir, apkUris, "input")',
+            'val staged = review?.staged ?: apkInputStager.stage(workDir, apkUris, "input")')
+        replaceSource(engine, 'val install = ApkInstallInspector.validate(staged, existing)', '''val install = ApkInstallInspector.validate(staged, existing)
+            review?.verifyCurrent(install, existing)''')
+        replaceSource(engine, 'if (existing != null &&\n                existing.versionCode == base.versionCode &&',
+            'if (existing != null && existing.hasPayloadFiles() &&\n                existing.versionCode == base.versionCode &&')
+        trimSource('container/' + engine,
+            '            if (existing == null) {\n                // State has no record for this package',
+            '            val installId =')
+        replaceSource(engine, 'StoredInstance("instance-1", now, 0L)',
+            'StoredInstance(runtimeCoordinator.firstUnusedInstanceId(context, packageName), now, 0L)')
+        trimSource('container/' + engine, '            val baseOk = File(stored.baseApkPath).isFile',
+            '            val app = if (stored.instances.isEmpty())')
+        replaceSource(engine, '        store.load().forEach { stored ->', '        store.loadChecked().forEach { stored ->')
+        replaceSource(store, '    fun load(): List<StoredApp> {', '''    fun loadChecked(): List<StoredApp> = readLibrary(file, atomicFile)
+
+    fun load(): List<StoredApp> {''')
+        def coordinator = 'engine/InstanceRuntimeCoordinator.kt'
+        def launcher = 'engine/InstalledAppLauncher.kt'
+        replaceSource(launcher, 'import android.app.ActivityOptions',
+            'import android.app.ActivityOptions\nimport com.coke.nestspace.container.InstanceTasks')
+        trimSource('container/' + launcher, '            .addFlags(\n                Intent.FLAG_ACTIVITY_NEW_TASK',
+            '        var mirrorLaunch = false', '''            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val resumeTask = !headless && requestedActivity == null && requestedIntent == null
+        if (!headless) InstanceTasks.identify(intent, effectiveApp.spaceId, sessionId)
+        if (!resumeTask) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+''')
+        replaceSource(launcher, '''            } else {
+                context.startActivity(intent)''', '''            } else if (!resumeTask || !InstanceTasks.resume(context, intent, slot)) {
+                context.startActivity(intent)''')
+        replaceSource(launcher, '                runtime.finishPreviousHostTasks(previousMirrorSlot)\n', '')
+        replaceSource(launcher, 'runtime.finishPreviousHostTasks(slot)', 'InstanceTasks.remove(context, slot)')
+        replaceSource('ContainerProcessPool.kt', '    private fun killSlotProcess(context: Context, slot: Int): Boolean {',
+            '''    private fun killSlotProcess(context: Context, slot: Int): Boolean {
+        InstanceTasks.remove(context, slot)''')
+        replaceSource('remote/ContainerRemoteServices.kt', '        runCatching { app.startService(intent) }\n', '')
+        trimSource('container/' + coordinator, '    fun finishPreviousHostTasks(', '    fun ensureInstanceDirs(',
+            '''    fun closeInstanceRuntime(packageName: String, instanceId: String) {
+        ContainerProcessPool.closeInstance(context, packageName, instanceId)
+    }
+
+''')
+        replaceSource(coordinator, 'import android.app.ActivityManager\n', '')
+        replaceSource(coordinator, 'import com.coke.nestspace.container.control.ContainerUiKeepAlive\n', '')
+        trimSource('container/' + engine, '            val slots = ContainerProcessPool.runningSlots(context)',
+            '            EngineResult.Ok(Unit)', '''            lock.withLock {
+                ContainerProcessPool.closePackage(context, packageName)
+                StageAActivity.finishIfShowing(packageName)
+            }
+''')
+        replaceSource('StageABackController.kt', '''            returnToDesktop()
+            return
+        }
+        val finishHookArmed''', '''            if (headless || mirrorMode) returnToDesktop() else openContainerDesktop(keepInstance = true)
+            return
+        }
+        val finishHookArmed''')
+        replaceSource('StageAIntentRouting.kt', '''    internal fun StageAActivity.openContainerDesktop() {
+        returningToDesktop = true''', '''    internal fun StageAActivity.openContainerDesktop(keepInstance: Boolean = false) {
+        returningToDesktop = !keepInstance''')
+        replaceSource('StageAActivity.kt', '    internal var returningToDesktop = false',
+            '''    internal var returningToDesktop = false
+    internal var showingLaunchError = false''')
+        replaceSource('StageAActivity.kt', '        handleHostPause()', '''        handleHostPause()
+        if (showingLaunchError && current == null && !isFinishing && !isChangingConfigurations &&
+            !headless && !mirrorMode
+        ) {
+            returningToDesktop = true
+            if (isTaskRoot) finishAndRemoveTask() else finish()
+        }''')
+        replaceSource('StageAIntentRouting.kt', '    internal fun StageAActivity.handleIntent(intent: Intent, savedState: Bundle?) {',
+            '''    internal fun StageAActivity.handleIntent(intent: Intent, savedState: Bundle?) {
+        showingLaunchError = false''')
+        replaceSource(coordinator, 'fun ensureInstanceDirs(packageName: String, instanceId: String) {',
+            'fun ensureInstanceDirs(packageName: String, instanceId: String, requireNew: Boolean = false) {')
+        replaceSource(coordinator, '        ).forEach { File(root, it).mkdirs() }', '''        ).forEach {
+            if (!File(root, it).mkdirs() && requireNew) {
+                throw java.io.IOException("Cannot create instance subdirectory: $it")
+            }
+        }''')
+        replaceSource('engine/StoredAppModels.kt', 'fun StoredApp.nextInstanceId()', 'fun StoredApp.nextInstanceId(occupied: (String) -> Boolean)')
+        replaceSource('engine/StoredAppModels.kt', 'while (instances.any { it.id == "instance-$next" }) next++',
+            'while (instances.any { it.id == "instance-$next" } || occupied("instance-$next")) next++')
+        replaceSource('vpm/ContainerPermissionStore.kt', '    private fun stateFile(', '    internal fun stateFile(')
+        2.times {
+            trimSource('container/' + engine,
+                '            val now = System.currentTimeMillis()\n            val instance = StoredInstance(app.nextInstanceId(), now, 0L)',
+                '            publish()', '''            val updated = try {
+                runtimeCoordinator.prepareInstance(context, app) { candidate ->
+                    store.commitApp(apps, key(app), candidate)
+                }
+            } catch (failure: Exception) {
+                Log.w(TAG, "create instance failed", failure)
+                return@withLock EngineResult.Error(
+                    "CREATE_INSTANCE_FAILED",
+                    AppLanguage.tr("无法创建实例，请检查存储后重试。", "Could not create instance. Check storage and retry.")
+                )
+            }
+            val instance = updated.instances.last()
+''')
+        }
+        trimSource('container/' + engine, '                apps[key(updated)] = app\n                runCatching { store.save(apps.values) }',
+            '                runtimeCoordinator.dataDirFor(packageName, instance.id)', '''                try {
+                    store.commitApp(apps, key(app), app)
+                } catch (failure: Exception) {
+                    Log.w(TAG, "rollback instance failed", failure)
+                    publish()
+                    return@withLock EngineResult.Error(
+                        "ROLLBACK_INSTANCE_FAILED",
+                        AppLanguage.tr("启动失败，无法回滚，已保留实例。", "Launch failed. Rollback failed; the instance was retained.")
+                    )
+                }
+''')
+        replaceSource(engine, '''            apps[key(record)] = record
+            try {
+                store.save(apps.values)
+            } catch (t: Throwable) {
+                apps.remove(key(record))''', '''            try {
+                store.commitApp(apps, key(record), record)
+                targetDir = null
+            } catch (t: Throwable) {''')
+        trimSource('container/ContainerContextCalls.kt', '// The real location service', '// Android only knows packages')
+        trimSource('container/ContainerSystemServices.kt', 'import com.coke.nestspace.container.location.', 'import com.coke.nestspace.container.shortcut.')
+        trimSource('container/ContainerSystemServices.kt', 'internal fun ContainerContext.virtualLocationManager', 'internal fun ContainerContext.targetWindowManager')
+        trimSource('container/ContainerContext.kt', '    internal var locationManager:', '    internal fun superGetSystemService')
+        trimSource('container/ContainerContext.kt', '    override fun getFilesDir()', '    override fun getSharedPreferences(')
+        trimSource('container/ContainerContext.kt', '    override fun getExternalFilesDir(', '    override fun createPackageContext(')
+        trimSource('container/ContainerResourceBindings.kt', 'internal fun ContainerContext.externalStorageDir()', '    internal fun ContainerContext.wrapDerived(')
+        trimSource('container/ContainerResourceBindings.kt', '    internal fun ContainerContext.externalDirectory(', null)
+        trimSource('container/ContainerContextHelpers.kt', '    internal fun ContainerContext.dir(', '    internal fun ContainerContext.ensureBackingDirectory(')
+        trimSource('container/ContainerContext.kt', 'import java.io.FileInputStream', 'import java.util.concurrent.Executor')
+        replaceSource('ContainerContext.kt', ') : ContextWrapper(base) {',
+            ') : InstanceStorageContext(base, dataRoot, targetPackage, instanceId, deviceProtected) {')
+        replaceSource('ContainerContext.kt', 'return visibleDataRoot', 'return activeDataRoot')
+        def validator = 'runtime/VirtualEnvironmentValidator.kt'
+        replaceSource(validator, 'val expectedDeviceDataDir = "/data/user_de/0/${environment.packageName}"',
+            'val expectedDeviceDataDir = environment.deviceProtectedDataRoot')
+        replaceSource(validator, 'facts.contextDataDir != expectedDataDir', 'facts.contextDataDir != environment.dataRoot')
+        replaceSource(validator, 'Context dataDir ${facts.contextDataDir} != $expectedDataDir',
+            'Context dataDir ${facts.contextDataDir} != ${environment.dataRoot}')
+        def contextUnit = 'container/ContainerContext.kt'
+        trimSource(contextUnit, '    internal fun superSendBroadcastAsUser(', '    @Synchronized')
+        trimSource('container/ContainerBroadcastCalls.kt', '    internal fun ContainerContext.sendContainerBroadcastAsUser(', null)
+        trimSource(contextUnit, 'override fun sendBroadcastAsUser(', '    override fun sendOrderedBroadcast(', '''override fun sendBroadcastAsUser(intent: Intent, user: UserHandle) {
+        requireCurrentUser(user)
+        sendBroadcast(intent)
+    }
+
+    override fun sendBroadcastAsUser(intent: Intent, user: UserHandle, receiverPermission: String?) {
+        requireCurrentUser(user)
+        sendBroadcast(intent, receiverPermission)
+    }
+
+''')
+        trimSource(contextUnit, '    override fun sendOrderedBroadcastAsUser(', '    internal fun forwardToHost(', '''    override fun sendOrderedBroadcastAsUser(
+        intent: Intent, user: UserHandle, receiverPermission: String?, resultReceiver: BroadcastReceiver?,
+        scheduler: Handler?, initialCode: Int, initialData: String?, initialExtras: Bundle?
+    ) {
+        requireCurrentUser(user)
+        sendOrderedBroadcast(intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras)
+    }
+
+    override fun sendStickyBroadcast(intent: Intent) {
+        sendLocal(intent, null, false, null, null, 0, null, null, true)
+    }
+
+    override fun sendStickyBroadcastAsUser(intent: Intent, user: UserHandle) {
+        requireCurrentUser(user)
+        sendLocal(intent, null, false, null, null, 0, null, null, true)
+    }
+
+    override fun sendStickyOrderedBroadcast(
+        intent: Intent, resultReceiver: BroadcastReceiver?, scheduler: Handler?,
+        initialCode: Int, initialData: String?, initialExtras: Bundle?
+    ) {
+        sendLocal(intent, null, true, resultReceiver, scheduler, initialCode, initialData, initialExtras, true)
+    }
+
+    override fun sendStickyOrderedBroadcastAsUser(
+        intent: Intent, user: UserHandle, resultReceiver: BroadcastReceiver?, scheduler: Handler?,
+        initialCode: Int, initialData: String?, initialExtras: Bundle?
+    ) {
+        requireCurrentUser(user)
+        sendLocal(intent, null, true, resultReceiver, scheduler, initialCode, initialData, initialExtras, true)
+    }
+
+''')
+        replaceSource('ContainerContext.kt', '''    ): Intent? = super.registerReceiver(
+        receiver,
+        filter,
+        broadcastPermission,
+        scheduler,
+        flags
+    )''', '''    ): Intent? = if (android.os.Build.VERSION.SDK_INT >= 26) {
+        super.registerReceiver(receiver, filter, broadcastPermission, scheduler, flags)
+    } else {
+        super.registerReceiver(receiver, filter, broadcastPermission, scheduler)
+    }''')
+        replaceSource('ContainerContext.kt', 'super.registerReceiver(receiver, filter, flags)',
+            'superRegisterReceiver(receiver, filter, null, null, flags)')
+        def services = 'ContainerServiceManager.kt'
+        def serviceSource = 'container/' + services
+        trimSource(serviceSource, '    private data class Binding(', '    override fun startService(',
+            '''    private val local = LocalServices { info ->
+        val service = session.activeClassLoader.loadClass(info.name)
+            .asSubclass(Service::class.java).getDeclaredConstructor().newInstance()
+        attachService(service, info)
+        service
+    }
+
+''')
+        trimSource(serviceSource, '        val copy = Intent(intent)', '    override fun bindService(',
+            '''        local.start(info, intent)
+        return ComponentName(session.spec.packageName, info.name)
+    }
+
+''')
+        trimSource(serviceSource, '        val copy = Intent(intent)', '    override fun stopService(',
+            '''        return local.bind(info, intent, connection)
+    }
+
+    override fun unbindService(connection: ServiceConnection): Boolean =
+        ContainerRemoteServiceClient.unbind(session, connection) || local.unbind(connection)
+
+    fun bindDirect(intent: Intent): android.os.IBinder? =
+        resolve(intent)?.let { local.bindDirect(it, Intent(intent)) }
+
+    fun unbindDirect(intent: Intent): Boolean =
+        resolve(intent)?.let { local.disconnect(it.name, intent) } ?: false
+
+    fun startDirect(intent: Intent, foreground: Boolean): ComponentName? {
+        val info = resolve(intent) ?: return null
+        if (!local.startNow(info, Intent(intent))) return null
+        return ComponentName(session.spec.packageName, info.name)
+    }
+
+    fun stopDirect(intent: Intent): Boolean =
+        resolve(intent)?.let { local.stopNow(it.name) } ?: false
+
+''')
+        replaceSource(services, 'mainHandler.post { stopServiceNow(info) }', 'local.stop(info.name)')
+        trimSource(serviceSource, '    private fun stopServiceNow(', '    private fun attachService(',
+            '''    fun destroyAll() = local.close()
+
+    fun dispatchConfigurationChanged(configuration: android.content.res.Configuration) {
+        local.dispatchConfigurationChanged(configuration)
+    }
+
+''')
+        replaceSource(services, 'localActivityManager(field.type, info.name)', 'localActivityManager(field.type, info.name, service)')
+        replaceSource(services, 'localActivityManager(type: Class<*>, serviceName: String)',
+            'localActivityManager(type: Class<*>, serviceName: String, service: Service)')
+        replaceSource(services, 'InvocationHandler { _, method, _ ->', 'InvocationHandler { _, method, arguments ->')
+        replaceSource(services, '''                        mainHandler.post { stopSelfNow(serviceName) }
+                        true''', '''                        val startId = arguments?.lastOrNull() as? Int ?: -1
+                        local.stopSelf(serviceName, service, startId)''')
+        trimSource(serviceSource, '    @Synchronized\n    private fun destroy(', '    private fun resolve(')
+        replaceSource(services, 'import android.os.Handler\nimport android.os.Looper\n', '')
+        replaceSource('StageAActivity.kt', 'manager.moveTaskToFront(taskId, 0)\n            true', 'manager.moveOwnTaskToFront(taskId)')
+        replaceSource('StageAActivity.kt', '.moveTaskToFront(targetHost.taskId, 0)', '?.moveOwnTaskToFront(targetHost.taskId)')
+        replaceSource('StageAActivity.kt', '        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)',
+            '        if (Build.VERSION.SDK_INT < 26) return\n        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)')
+        replaceSource('job/ContainerJobScheduler.kt', '                if (connectivity?.activeNetwork == null) return false',
+            '''                try {
+                    if (connectivity?.activeNetwork == null) return false
+                } catch (denied: SecurityException) {
+                    return false
+                }''')
+        replaceSource('job/ContainerJobScheduler.kt', 'if (job.isRequireBatteryNotLow)',
+            'if (android.os.Build.VERSION.SDK_INT >= 26 && job.isRequireBatteryNotLow)')
+        replaceSource('ContainerSystemServices.kt', 'internal fun ContainerContext.virtualAutofillManager(): Any? {',
+            'internal fun ContainerContext.virtualAutofillManager(): Any? {\n        if (Build.VERSION.SDK_INT < 26) return null')
+        replaceSource('ContainerContextCalls.kt', 'val prefName = name ?: "default"', 'val prefName = storageName(name ?: "default")')
+        replaceSource('ContainerResourceBindings.kt', 'wrapped.targetApplication = targetApplication',
+            'wrapped.sharedPreferences = sharedPreferences\n        wrapped.targetApplication = targetApplication')
+        def activities = '''"queryIntentActivities" -> {
+                    val intent = args.getOrNull(0) as? Intent ?: return owner.NOT_ROUTED
+                    if (!isContainerIntent(intent)) return owner.NOT_ROUTED'''
+        replaceSource('identity/PackageQueryHandler.kt', activities,
+            activities.replace('!isContainerIntent(intent)', '(intent.component != null || intent.getPackage() != null) && !isContainerIntent(intent)'))
+        replaceSource('runtime/RuntimeEnvironmentProbe.kt', '${packageInfo.longVersionCode}',
+            '${if (android.os.Build.VERSION.SDK_INT >= 28) packageInfo.longVersionCode else packageInfo.versionCode.toLong()}')
+        replaceSource('job/ContainerJobScheduler.kt', '9 -> runCatching { job.isUserInitiated }.getOrDefault(false)',
+            '9 -> android.os.Build.VERSION.SDK_INT >= 34 && job.isUserInitiated')
+        def scheduler = 'job/ContainerJobScheduler.kt'
+        replaceSource(scheduler, 'runCatching { job.transientExtras }.getOrNull() ?: Bundle()',
+            'if (android.os.Build.VERSION.SDK_INT >= 26) job.transientExtras else Bundle()')
+        replaceSource(scheduler, 'runCatching { job.clipData }.getOrNull()',
+            'if (android.os.Build.VERSION.SDK_INT >= 26) job.clipData else null')
+        replaceSource(scheduler, 'runCatching { job.clipGrantFlags }.getOrDefault(0)',
+            'if (android.os.Build.VERSION.SDK_INT >= 26) job.clipGrantFlags else 0')
+        replaceSource(scheduler, 'runCatching { job.isExpedited }.getOrDefault(false)',
+            'android.os.Build.VERSION.SDK_INT >= 31 && job.isExpedited')
+        replaceSource(scheduler, 'runCatching { job.requiredNetwork }.getOrNull()',
+            'if (android.os.Build.VERSION.SDK_INT >= 28) job.requiredNetwork else null')
+        def notifications = 'notify/ContainerNotificationBridge.kt'
+        replaceSource(notifications, 'if (icon.type != Icon.TYPE_RESOURCE)',
+            'if (android.os.Build.VERSION.SDK_INT < 28 || icon.type != Icon.TYPE_RESOURCE)')
+        ['val id = channel.id ?: return', 'val id = group.id ?: return',
+         'setChannelId(channel, stripPrefix', 'setGroupId(group, stripPrefix'].each { start ->
+            def fallback = start.startsWith('setChannel') ? ' channel' : start.startsWith('setGroup') ? ' group' : ''
+            replaceSource(notifications, start, 'if (android.os.Build.VERSION.SDK_INT < 26) return' + fallback + '\n        ' + start)
+        }
+        def manager = 'ContainerPackageManager.java'
+        replaceSource(manager, '(result.value.signingInfo != null)', '(Build.VERSION.SDK_INT >= 28 && result.value.signingInfo != null)')
+        replaceSource(manager, 'copy.signingInfo = null;', 'if (Build.VERSION.SDK_INT >= 28) copy.signingInfo = null;')
+        replaceSource(manager, 'String updateOwnerPackage) {', 'String updateOwnerPackage) {\n        if (Build.VERSION.SDK_INT < 30) return null;')
+        replaceSource('VirtualContentResolver.kt', 'delegate.notifyChange(external, observer, flags)',
+            '''if (android.os.Build.VERSION.SDK_INT >= 30) delegate.notifyChange(external, observer, flags)
+        else external.forEach { delegate.notifyChange(it, observer, flags) }''')
+        def providers = 'ContainerProviderManager.kt'
+        replaceSource(providers, '''                runCatching { providerFor(authorities.first()) }
+                    .onFailure {
+                        Log.w(TAG, "provider initialization failed: ${info.name}", it)
+                    }''', '''                providerFor(authorities.first())''')
+        replaceSource(providers, '            Log.w(TAG, "attach provider lazily failed: ${info.name}", t)',
+            '''            if (t is VirtualMachineError || t is ThreadDeath) throw t
+            throw IllegalStateException("ContentProvider: ${info.name} (${t.javaClass.simpleName})", t)''')
+        replaceSource('session/ContainerSessionFactory.kt', '                        it.initialize()',
+            '''                        try {
+                            it.initialize()
+                        } catch (failure: Throwable) {
+                            try {
+                                it.destroy(failure)
+                            } catch (cleanup: Throwable) {
+                                failure.addSuppressed(cleanup)
+                            }
+                            throw failure
+                        }''')
+        replaceSource('ContainerSession.kt', '    fun destroy() {', '    fun destroy(failure: Throwable? = null) {')
+        replaceSource('ContainerSession.kt', '        processSentinel.finish("clean-shutdown")',
+            '''        if (failure == null) processSentinel.finish("clean-shutdown")
+        else processSentinel.markFailure("session-init", failure)''')
+        replaceSource(providers, 'localProviderFor(authority)?.call(authority, method, arg, extras)',
+            '''localProviderFor(authority)?.let { provider ->
+        if (android.os.Build.VERSION.SDK_INT >= 29) provider.call(authority, method, arg, extras)
+        else provider.call(method, arg, extras)
+    }''')
+        replaceSource(providers, '                provider.call(authority, method, arg, extras)',
+            '''                if (android.os.Build.VERSION.SDK_INT >= 29) provider.call(authority, method, arg, extras)
+                else provider.call(method, arg, extras)''')
+        replaceSource(providers, 'hostResolver.call(authority, method, arg, extras)',
+            'hostResolver.call(Uri.Builder().scheme("content").authority(authority).build(), method, arg, extras)')
+        ['openFile', 'openAssetFile', 'openTypedAssetFile'].each { method ->
+            replaceSource(providers, 'hostResolver.' + method + '(', 'hostResolver.' + method + 'Descriptor(')
+        }
+        replaceSource('session/TargetApplicationPublisher.kt', '                    val factoryField = loadedApkClass',
+            '                    if (android.os.Build.VERSION.SDK_INT < 28) return@runCatching\n                    val factoryField = loadedApkClass')
+        replaceSource('ContainerCompat.kt', 'val declaredFactory = spec.applicationInfo.appComponentFactory',
+            'if (android.os.Build.VERSION.SDK_INT < 28) return null\n        val declaredFactory = spec.applicationInfo.appComponentFactory')
+        replaceSource('ContainerCompat.kt', '            loader.loadClass(name).asSubclass(AppComponentFactory::class.java)',
+            '            if (android.os.Build.VERSION.SDK_INT < 28) return null\n            loader.loadClass(name).asSubclass(AppComponentFactory::class.java)')
+        replaceSource('loader/ApkInspector.kt', '''            info.signingInfo?.apkContentsSigners?.let(::addAll)
+            info.signingInfo?.signingCertificateHistory?.let(::addAll)''', '''            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.apkContentsSigners?.let(::addAll)
+                info.signingInfo?.signingCertificateHistory?.let(::addAll)
+            }''')
+        replaceSource('gms/GmsBridge.kt', '''Build.VERSION_CODES.O) {
+                runCatching { original.onNullBinding(name) }''', '''Build.VERSION_CODES.P) {
+                runCatching { original.onNullBinding(name) }''')
+        replaceSource('StageAStartupHosting.kt', '''            }
+            setTaskDescription(
+                ActivityManager.TaskDescription.Builder()
+                    .setBackgroundColor(Color.TRANSPARENT)
+                    .build()
+            )''', '''                setTaskDescription(
+                    ActivityManager.TaskDescription.Builder()
+                        .setBackgroundColor(Color.TRANSPARENT)
+                        .build()
+                )
+            }''')
+        ['ContainerBroadcastManager.kt', 'loader/NativeLibs.kt'].each { path ->
+            replaceSource(path, 'constructor.parameterCount', 'constructor.parameterTypes.size')
+            replaceSource(path, 'it.parameterCount', 'it.parameterTypes.size')
+        }
+        def lifecycle = 'activity/TargetLifecycle.kt'
+        replaceSource(lifecycle, 'vararg candidates: Array<Any?>): Boolean',
+            'vararg candidates: Array<Any?>, strict: Boolean = false): Boolean')
+        replaceSource(lifecycle, '                Log.w(TAG, "$name failed", t.targetException)',
+            '''                if (strict) throw t.targetException ?: t
+                Log.w(TAG, "$name failed", t.targetException)''')
+        replaceSource(lifecycle, '                Log.w(TAG, "$name invoke failed", t)',
+            '''                if (strict && t is IllegalAccessException) continue
+                if (strict) throw t
+                Log.w(TAG, "$name invoke failed", t)''')
+        def routing = 'container/StageAIntentRouting.kt'
+        replaceSource('StageAIntentRouting.kt', 'fun StageAActivity.closeCurrent() {',
+            'fun StageAActivity.closeCurrent(keepHostVisible: Boolean = false) {')
+        replaceSource('StageAIntentRouting.kt', 'fun StageAActivity.showError(message: String) {\n        closeCurrent()',
+            'fun StageAActivity.showError(message: String) {\n        showingLaunchError = true\n        closeCurrent(keepHostVisible = true)')
+        replaceSource('StageAIntentRouting.kt', 'if (!TargetLifecycle.perform(\n                            target,\n                            "performStop",',
+            'if (keepHostVisible || !TargetLifecycle.perform(\n                            target,\n                            "performStop",')
+        trimSource(routing, '                withTargetLoader {\n                    if (!TargetLifecycle.perform(',
+            '            applyTargetActionBarInset(target)', '''                if (!startForegroundTarget(target) || !resumeForegroundTarget(target)) return
+            }
+''')
+        replaceSource('StageAIntentRouting.kt', '''            session.noteFirstActivityOpened()
+            runStagedNavigationLaunches()''', '''            if (targetResumed) {
+                session.noteFirstActivityOpened()
+                runStagedNavigationLaunches()
+            }''')
+        trimSource('container/StageAActivity.kt', '        if (targetStopped) {', '    override fun onStart()',
+            '''        if (targetStopped) restartForegroundTarget(target)
+    }
+
+''')
+        trimSource('container/StageAActivity.kt', '        if (!targetStarted) {', '\n    }\n\n    @SuppressLint("MissingSuperCall")',
+            '        startForegroundTarget(target)')
+        trimSource('container/StageALifecycleHosting.kt', '        if (!targetResumed) {', '        refreshEnvironmentLine(target)\n    }',
+            '''        if (!targetResumed) {
+            val firstResume = !targetAttached
+            if (!targetStarted && !startForegroundTarget(target)) return
+            if (!resumeForegroundTarget(target)) return
+            if (firstResume) {
+                session?.noteFirstActivityOpened()
+                runStagedNavigationLaunches()
+            }
+        }
+''')
+        def parser = new XmlParser(false, false)
+        def engineFile = new File(javaRoot, 'container/' + engine)
+        engineFile.setText(engineFile.getText('UTF-8').replace('.deleteRecursively()', '.deleteTree()'), 'UTF-8')
+        def original = parser.parse(new File(source, 'AndroidManifest.xml'))
+        def manifest = parser.parse(file('src/main/AndroidManifest.xml'))
+        def app = manifest.application.first()
+        original.application.first().children().each { component ->
+            if (component.'@android:name'?.startsWith('.container.')) {
+                assert component.'@android:exported' == 'false'
+                if (component.'@android:taskAffinity') {
+                    component.'@android:taskAffinity' = component.'@android:taskAffinity'.replace('com.coke.nestspace', '${applicationId}')
+                }
+                def componentName = component.'@android:name'.toString()
+                if (componentName.startsWith('.container.StageASlot') ||
+                    componentName.startsWith('.container.StageAIsolatedSlot')) {
+                    component.'@android:launchMode' = 'standard'
+                }
+                app.append(component)
+            }
+        }
+        runtimeManifest.get().asFile.setText(XmlUtil.serialize(manifest), 'UTF-8')
+    }
+}
+
+android.sourceSets.main {
+    java.srcDir output.map { it.dir('java') }
+    aidl.srcDir new File(source, 'aidl')
+    assets.srcDir output.map { it.dir('assets') }
+    manifest.srcFile runtimeManifest
+}
+preBuild.dependsOn prepare
+tasks.matching { it.name.startsWith('configureNdkBuild') || it.name.startsWith('buildNdkBuild') }.configureEach {
+    dependsOn prepare
+}

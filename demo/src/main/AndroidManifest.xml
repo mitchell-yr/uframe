@@ -1,0 +1,41 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="mituran.gglua.tool.permission.USE_FRAMEWORK" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application android:name="com.coke.nestspace.NestSpaceApp" android:label="UFrame Lite"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.Virtual" android:allowBackup="false" android:fullBackupContent="false">
+        <meta-data android:name="mituran.gglua.tool.framework.api.min" android:value="1" />
+        <meta-data android:name="mituran.gglua.tool.framework.api.max" android:value="1" />
+        <meta-data android:name="mituran.gglua.tool.framework.capabilities"
+            android:value="open,import-apk" />
+        <activity android:name="com.coke.nestspace.FrameworkEntryActivity"
+            android:exported="true"
+            android:permission="mituran.gglua.tool.permission.USE_FRAMEWORK"
+            android:theme="@style/Theme.SpaceHome"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="mituran.gglua.tool.framework.action.OPEN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="mituran.gglua.tool.framework.action.IMPORT_APK" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+        </activity>
+        <activity android:name="com.coke.nestspace.MainActivity" android:exported="true"
+            android:theme="@style/Theme.SpaceHome" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

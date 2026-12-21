@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.Virtual" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Virtual.Container" parent="Theme.Virtual">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+    <style name="Theme.Virtual.Container.Mirror" parent="Theme.Virtual.Container">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>

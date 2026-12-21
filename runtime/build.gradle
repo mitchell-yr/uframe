@@ -1,0 +1,50 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+apply from: 'nestspace.gradle'
+
+def uframeAbi = (project.findProperty('uframeAbi') ?: 'default').toString()
+
+if (File.separatorChar == (char) 92) {
+    tasks.matching { it.name.startsWith('compile') && it.name.endsWith('Aidl') }.configureEach {
+        doLast {
+            outputs.files.asFileTree.matching { include '**/*.java' }.each { unit ->
+                def lines = unit.readLines('UTF-8')
+                if (lines.removeAll { it.startsWith(' * Using:') }) {
+                    unit.setText(lines.join(System.lineSeparator()), 'UTF-8')
+                }
+            }
+        }
+    }
+}
+
+android {
+    namespace 'com.coke.nestspace'
+    compileSdkVersion 'android-37.0'
+    ndkVersion '27.3.13390308'
+    defaultConfig {
+        minSdk 24
+        externalNativeBuild.ndkBuild.arguments 'APP_STL=c++_static', 'APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true'
+        ndk {
+            if (uframeAbi == 'arm32') {
+                abiFilters 'armeabi-v7a'
+            } else {
+                abiFilters 'arm64-v8a', 'x86_64'
+            }
+        }
+    }
+    externalNativeBuild.ndkBuild.path file('Android.mk')
+    buildFeatures {
+        buildConfig true
+        aidl true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    api 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.2'
+}

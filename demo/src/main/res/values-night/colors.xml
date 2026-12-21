@@ -1,0 +1,15 @@
+<resources>
+    <color name="space_canvas">#10121B</color>
+    <color name="space_panel">#1C1F2C</color>
+    <color name="space_ink">#F3F4FF</color>
+    <color name="space_body">#C3C9DC</color>
+    <color name="space_muted">#A0A9C3</color>
+    <color name="space_accent">#A4A6FF</color>
+    <color name="space_wash">#303159</color>
+    <color name="space_line">#2A3043</color>
+    <color name="space_positive">#5FE3BC</color>
+    <color name="space_positive_wash">#133E37</color>
+    <color name="space_red">#FF8798</color>
+    <color name="space_red_wash">#452732</color>
+    <color name="space_faint">#282D40</color>
+</resources>

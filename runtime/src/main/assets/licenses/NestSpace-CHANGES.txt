@@ -1,0 +1,21 @@
+UFrame Lite uses portions of NestSpace v1.0.8, revision
+56558679cdf6e4dfc818b995c1eb1a6836750bef, under the Apache License 2.0.
+https://github.com/chuccp/NestSpace
+
+UFrame Lite changes the manifest and host identity, uses a minimal host and
+loading view, replaces Compose bitmap types, redirects web intent parsing,
+and omits the location override, agent data models and desktop features.
+The build selects runtime sources and builds the native layer with ndk-build.
+Lite also changes activity lookup, Android API guards, permission handling,
+storage and instance cleanup. It replaces the launch proxy, omits the icon
+cache and does not copy privacy markers to new instances. The generated
+native environment omits the Binder and Process identity replacements,
+Runtime exit override, stack filtering and JNI registration hook at startup.
+Lite checks foreground lifecycle transitions and defers reporting an opened
+activity until resume succeeds. Lite changes instance state commits and
+allocation, replaces local service lifecycle management, and reports provider
+startup errors while releasing failed sessions. Lite separates foreground
+instance tasks, restores their page stacks, labels recent tasks, and removes
+slot tasks on shutdown and reassignment. The slot helper uses a bound
+service rather than a separate start request. The original license is
+included in NestSpace-LICENSE.txt.

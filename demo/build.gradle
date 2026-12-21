@@ -1,0 +1,50 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+def uframeAbi = (project.findProperty('uframeAbi') ?: 'default').toString()
+
+android {
+    namespace 'dev.uframe.lite'
+    compileSdkVersion 'android-37.0'
+    ndkVersion '27.3.13390308'
+    defaultConfig {
+        applicationId 'dev.uframe.lite'
+        minSdk 24
+        // Keep the host in the pre-Android-10 SELinux domain so imported apps can
+        // execute helper binaries (e.g. GameGuardian's daemon) from their data dir.
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 28
+        versionCode 8
+        versionName '0.8'
+        if (uframeAbi == 'arm32') {
+            ndk {
+                abiFilters 'armeabi-v7a'
+            }
+        }
+    }
+    buildFeatures { buildConfig true }
+    buildTypes {
+        preview {
+            initWith release
+            matchingFallbacks = ['release']
+            signingConfig signingConfigs.debug
+            debuggable true
+        }
+    }
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    implementation project(':runtime')
+    implementation 'androidx.activity:activity:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel:2.8.7'
+}

@@ -1,0 +1,6 @@
+SPDX-License-Identifier: GPL-3.0-only
+
+UFrame Lite 原创部分按 GNU General Public License version 3.0 only（GPL-3.0-only）授权。
+许可证完整文本见：https://www.gnu.org/licenses/gpl-3.0.txt
+
+本许可证不替代或变更第三方组件各自的许可证。特别是 `upstream/NestSpace` 子模块按其上游仓库中的 Apache License 2.0 授权。

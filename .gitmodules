@@ -1,0 +1,3 @@
+[submodule "upstream/NestSpace"]
+	path = upstream/NestSpace
+	url = https://github.com/chuccp/NestSpace.git
